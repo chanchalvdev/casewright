@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
+	"github.com/chanchalvdev/casewright/casewright/internal/classifier"
 	"github.com/chanchalvdev/casewright/casewright/internal/models"
 )
 
@@ -14,6 +16,7 @@ type fakeLLM struct {
 	mu       sync.Mutex
 	calls    int
 	severity models.Severity
+	attack   string // attack type to answer; default "LLM verdict"
 	err      error
 }
 
@@ -28,7 +31,11 @@ func (f *fakeLLM) ClassifyStream(_ context.Context, ev models.LogEvent, _ func(s
 	if f.err != nil {
 		return models.ClassifiedEvent{}, f.err
 	}
-	return models.ClassifiedEvent{Event: ev, AttackType: "LLM verdict", Severity: f.severity, ClassifiedBy: models.ClassifiedByLLM}, nil
+	attack := f.attack
+	if attack == "" {
+		attack = "LLM verdict"
+	}
+	return models.ClassifiedEvent{Event: ev, AttackType: attack, Severity: f.severity, ClassifiedBy: models.ClassifiedByLLM}, nil
 }
 
 func (f *fakeLLM) Ping(context.Context) error { return nil }
@@ -105,8 +112,34 @@ func TestRuleVerdictWhenLLMFails(t *testing.T) {
 	if err != nil || out.ClassifiedBy != models.ClassifiedByRules {
 		t.Fatalf("a matched event must survive an LLM outage: %+v, %v", out, err)
 	}
-	if _, err := c.Classify(context.Background(), parse(benignLine)); err == nil {
-		t.Fatal("unmatched event should surface the LLM error")
+	// Fail closed: an unmatched event is sent to review, not dropped.
+	out, err = c.Classify(context.Background(), parse(benignLine))
+	if err != nil || !out.NeedsReview || out.AttackType != classifier.NeedsReviewType {
+		t.Fatalf("unmatched event during an outage: %+v, %v", out, err)
+	}
+	// A spent budget says so.
+	c = NewClassifier(&fakeLLM{err: classifier.ErrOverBudget}, builtinEngine(t), ModeRulesFirst, nil)
+	if out, _ := c.Classify(context.Background(), parse(benignLine)); !strings.Contains(out.ReviewReason, "budget") {
+		t.Fatalf("ReviewReason = %q", out.ReviewReason)
+	}
+	// A caller that gave up gets its error back; nothing is stored.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	c = NewClassifier(&fakeLLM{err: context.Canceled}, builtinEngine(t), ModeRulesFirst, nil)
+	if _, err := c.Classify(ctx, parse(benignLine)); err == nil {
+		t.Fatal("cancelled request should return its error")
+	}
+}
+
+func TestRulesBeatBenignLLM(t *testing.T) {
+	llm := &fakeLLM{severity: models.SeverityP5, attack: "Benign"}
+	c := NewClassifier(llm, builtinEngine(t), ModeEnrich, nil)
+	out, err := c.Classify(context.Background(), parse(shadowDelete))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out.AttackType == "Benign" || out.Severity != models.SeverityP1 || out.ClassifiedBy != models.ClassifiedByBoth {
+		t.Fatalf("a high rule match was overruled by the LLM: %q %s %s", out.AttackType, out.Severity, out.ClassifiedBy)
 	}
 }
 

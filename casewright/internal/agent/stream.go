@@ -85,7 +85,7 @@ func dispatchStream(ctx context.Context, reg *Registry, calls []openai.ToolCall,
 		}
 		send(AgentEvent{Type: "tool_result", Data: result})
 		out = append(out, openai.ChatCompletionMessage{
-			Role: openai.ChatMessageRoleTool, Content: result, ToolCallID: call.ID,
+			Role: openai.ChatMessageRoleTool, Content: untrusted(call.Function.Name, result), ToolCallID: call.ID,
 		})
 	}
 	return out

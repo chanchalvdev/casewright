@@ -39,6 +39,28 @@ var (
 		[]string{"reason"},
 	)
 
+	LLMBudgetExceededTotal = promauto.NewCounter(
+		prometheus.CounterOpts{
+			Name: "llm_budget_exceeded_total",
+			Help: "Classifications refused because the per-minute LLM call budget (LLM_MAX_CALLS_PER_MINUTE) was spent; they fall back to rules or review.",
+		},
+	)
+
+	LLMNeedsReviewTotal = promauto.NewCounter(
+		prometheus.CounterOpts{
+			Name: "llm_needs_review_total",
+			Help: "LLM verdicts sent to human review: invalid or inconsistent answers and suspected prompt injection.",
+		},
+	)
+
+	ResponseProtectedSkippedTotal = promauto.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "response_protected_skipped_total",
+			Help: "Containment actions not proposed because the target is a protected asset (PROTECTED_ASSETS or a public DNS resolver), by action type.",
+		},
+		[]string{"type"},
+	)
+
 	LLMStreamErrorsTotal = promauto.NewCounter(
 		prometheus.CounterOpts{
 			Name: "llm_stream_errors_total",

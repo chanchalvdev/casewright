@@ -1,0 +1,8 @@
+{
+  "note": "CI gate for the 20-alert smoke subset (12 attacks, 8 benign), llama3.2:3b, prompt v3, rules-first. Set 2026-12-10 from an M4 GPU run: 0 of 12 attacks missed, 65% severity within one level, 0 errors, 0% sent to review. Limits allow about two cases of drift (CI runs on x86 CPU). The 3B model flags every benign smoke alert as malicious, so the false-positive limit gates nothing yet: lower it when a better model or prompt lands. Never loosen a limit to make a PR pass.",
+  "max_false_negative_rate": 0.17,
+  "max_false_positive_rate": 1.0,
+  "min_severity_within1": 0.5,
+  "max_error_rate": 0.1,
+  "max_needs_review_rate": 0.25
+}

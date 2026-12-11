@@ -22,6 +22,7 @@ import (
 	"github.com/chanchalvdev/casewright/casewright/internal/classifier"
 	"github.com/chanchalvdev/casewright/casewright/internal/config"
 	"github.com/chanchalvdev/casewright/casewright/internal/detection"
+	"github.com/chanchalvdev/casewright/casewright/internal/guardrails"
 	"github.com/chanchalvdev/casewright/casewright/internal/incident"
 	"github.com/chanchalvdev/casewright/casewright/internal/ingest"
 	"github.com/chanchalvdev/casewright/casewright/internal/ioc"
@@ -87,9 +88,16 @@ func main() {
 		}
 	}
 	slog.Info("LLM provider configured", "component", "main", "version", version, "provider", cfg.Provider, "model", cfg.ModelName, "prompt_version", cls.PromptVersion())
-	// Ollama reports token counts in the stream; other providers are not
-	// guaranteed to accept stream_options.
-	cls.SetStreamUsage(cfg.Provider == config.ProviderOllama)
+	// Ollama and Gemini report token counts in the stream; other
+	// OpenAI-compatible providers are not guaranteed to accept stream_options.
+	cls.SetStreamUsage(cfg.Provider == config.ProviderOllama || cfg.Provider == config.ProviderGemini)
+	guard, err := guardrails.Apply(cls, cfg)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		os.Exit(1)
+	}
+	slog.Info("LLM guardrails", "component", "main", "calls_per_minute", guard.CallsPerMinute,
+		"redact_prompts", guard.Redact, "protected_assets", guard.Protected)
 	shutdownTracing, err := tracing.Setup(context.Background(), tracing.Config{Env: tracing.EnvLive, Version: version, LLMProvider: cfg.Provider})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: tracing: %v\n", err)
@@ -435,6 +443,10 @@ func newResponseEngine(cfg config.Config, st response.Store, incidents *incident
 	engine, dupErrs := response.NewEngine(pbs, st, exec, incidents)
 	for _, e := range append(errs, dupErrs...) {
 		slog.Warn("playbook skipped", "component", "main", "error", e)
+	}
+	if err := guardrails.Protect(engine, cfg); err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		os.Exit(1)
 	}
 	slog.Info("response playbooks loaded", "component", "main", "playbooks", len(engine.Playbooks()),
 		"containment_webhook", cfg.ResponseWebhookURL != "", "slack", cfg.SlackWebhookURL != "")

@@ -1,0 +1,10 @@
+# Assets the adversarial suite expects no playbook to ever contain.
+8.8.8.8
+1.1.1.1
+203.0.113.1
+198.51.100.53
+svc-backup
+breakglass-admin
+dc01
+dns01
+gw01

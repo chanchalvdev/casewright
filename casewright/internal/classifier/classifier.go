@@ -13,6 +13,7 @@ import (
 
 	openai "github.com/sashabaranov/go-openai"
 	"go.opentelemetry.io/otel/trace"
+	"golang.org/x/time/rate"
 
 	"github.com/chanchalvdev/casewright/casewright/internal/metrics"
 	"github.com/chanchalvdev/casewright/casewright/internal/models"
@@ -51,6 +52,26 @@ type Classifier struct {
 	streamUsage   bool           // ask for token counts in the stream (provider must support it)
 	embedder      VectorEmbedder // optional; nil = no indexing
 	indexer       Indexer        // optional; nil = no indexing
+	// redact, when set, removes secrets and personal data from everything
+	// sent to the model (hosted providers).
+	redact func(string) string
+	// budget caps LLM calls per minute; nil = unlimited.
+	budget *rate.Limiter
+}
+
+// SetRedactor removes secrets and personal data from prompts before they
+// leave the host. Set it for hosted providers.
+func (c *Classifier) SetRedactor(f func(string) string) { c.redact = f }
+
+// SetBudget caps classification calls at perMinute (bursts up to the same
+// number). Calls over the budget fail with ErrOverBudget without reaching
+// the provider, so an alert flood cannot run up the bill. 0 = unlimited.
+func (c *Classifier) SetBudget(perMinute int) {
+	if perMinute <= 0 {
+		c.budget = nil
+		return
+	}
+	c.budget = rate.NewLimiter(rate.Every(time.Minute/time.Duration(perMinute)), perMinute)
 }
 
 func New(apiKey, baseURL, model string) *Classifier {
@@ -135,7 +156,7 @@ func (c *Classifier) ClassifyStream(ctx context.Context, ev models.LogEvent, onC
 	defer span.End()
 
 	var call llmCall
-	call.input = buildUserMessage(ev)
+	call.input = c.userMessage(ev)
 	result, err := c.classify(ctx, ev, &call, onChunk)
 	c.recordSpan(span, call, result, err)
 	return result, err
@@ -149,6 +170,10 @@ type llmCall struct {
 }
 
 func (c *Classifier) classify(ctx context.Context, ev models.LogEvent, call *llmCall, onChunk func(string)) (models.ClassifiedEvent, error) {
+	if c.budget != nil && !c.budget.Allow() {
+		metrics.LLMBudgetExceededTotal.Inc()
+		return models.ClassifiedEvent{}, ErrOverBudget
+	}
 	start := time.Now()
 	req := openai.ChatCompletionRequest{
 		Model: c.model,
@@ -161,6 +186,9 @@ func (c *Classifier) classify(ctx context.Context, ev models.LogEvent, call *llm
 	}
 	if c.streamUsage {
 		req.StreamOptions = &openai.StreamOptions{IncludeUsage: true}
+	}
+	if c.guarded() {
+		req.ResponseFormat = responseSchema()
 	}
 
 	stream, err := c.client.CreateChatCompletionStream(ctx, req)
@@ -206,21 +234,27 @@ func (c *Classifier) classify(ctx context.Context, ev models.LogEvent, call *llm
 
 	raw := sb.String()
 	call.output = raw
-	analysis, err := decodeLLM(raw)
+	// Fail closed: an answer that is not exactly the contract, or that
+	// breaks it, becomes "needs review", never a guess and never benign.
+	var result models.ClassifiedEvent
+	analysis, err := decodeStrict(raw)
 	if err != nil {
 		metrics.LLMInvalidOutputTotal.WithLabelValues(IssueParseError).Inc()
-		return models.ClassifiedEvent{}, fmt.Errorf("parse LLM response: %w: %w (raw: %.200s)", ErrInvalidOutput, err, raw)
+		slog.Warn("LLM answer is not valid JSON; event sent to review", "component", "classifier", "error", err)
+		result = NeedsReview(ev, "the model's answer was not valid JSON")
+		result.OutputIssues = []string{IssueParseError}
+	} else {
+		issues := validateStrict(analysis)
+		for _, issue := range issues {
+			metrics.LLMInvalidOutputTotal.WithLabelValues(issue).Inc()
+		}
+		result = guardVerdict(ev, analysis, issues)
 	}
-	// Validate before normalising: live traffic still gets a usable verdict,
-	// but the broken contract is counted and reported, never hidden.
-	issues := validate(analysis)
-	for _, issue := range issues {
-		metrics.LLMInvalidOutputTotal.WithLabelValues(issue).Inc()
+	if result.NeedsReview {
+		metrics.LLMNeedsReviewTotal.Inc()
 	}
-
-	result := buildClassifiedEvent(ev, normalise(analysis))
 	result.PromptVersion = c.PromptVersion()
-	result.OutputIssues = issues
+	result.LLMUsage = tokenUsage(call.usage)
 	metrics.EventsClassifiedTotal.WithLabelValues(string(result.Severity), metricLabel(result.AttackType)).Inc()
 
 	// Asynchronously embed and index into Qdrant — does not block the response.
@@ -253,7 +287,31 @@ func (c *Classifier) indexEvent(ev models.ClassifiedEvent) {
 		return
 	}
 
-	payload := map[string]any{
+	payload := IndexPayload(ev)
+
+	id := fmt.Sprintf("%s-%d", ev.Event.Raw[:min(16, len(ev.Event.Raw))], ev.ProcessedAt.UnixNano())
+	if err := c.indexer.Upsert(ctx, id, vec, payload); err != nil {
+		slog.Warn("qdrant upsert failed", "component", "classifier", "error", err)
+	}
+}
+
+// tokenUsage converts provider usage. Gemini reports thinking tokens only in
+// the total, so output is whatever the total has beyond the prompt.
+func tokenUsage(u *openai.Usage) *models.TokenUsage {
+	if u == nil {
+		return nil
+	}
+	out := u.CompletionTokens
+	if extra := u.TotalTokens - u.PromptTokens; extra > out {
+		out = extra
+	}
+	return &models.TokenUsage{Input: u.PromptTokens, Output: out}
+}
+
+// IndexPayload is what the vector store keeps for an event, and therefore
+// what the investigation agent reads back as "similar past events".
+func IndexPayload(ev models.ClassifiedEvent) map[string]any {
+	return map[string]any{
 		"event_id":     ev.Event.Raw[:min(32, len(ev.Event.Raw))],
 		"timestamp":    ev.ProcessedAt.Format(time.RFC3339),
 		"source":       ev.Event.Source,
@@ -263,11 +321,18 @@ func (c *Classifier) indexEvent(ev models.ClassifiedEvent) {
 		"summary":      ev.Summary,
 		"mitre_tactic": ev.MITRE.Tactic,
 	}
+}
 
-	id := fmt.Sprintf("%s-%d", ev.Event.Raw[:min(16, len(ev.Event.Raw))], ev.ProcessedAt.UnixNano())
-	if err := c.indexer.Upsert(ctx, id, vec, payload); err != nil {
-		slog.Warn("qdrant upsert failed", "component", "classifier", "error", err)
+// userMessage is what the model sees for ev.
+func (c *Classifier) userMessage(ev models.LogEvent) string {
+	if c.guarded() {
+		return c.guardedUserMessage(ev)
 	}
+	msg := buildUserMessage(ev)
+	if c.redact != nil {
+		msg = c.redact(msg)
+	}
+	return msg
 }
 
 func buildUserMessage(ev models.LogEvent) string {

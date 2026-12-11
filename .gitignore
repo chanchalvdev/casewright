@@ -29,6 +29,7 @@ dist-ssr
 # Go build output
 casewright/bin/
 casewright/casewright
+casewright/evalsuite
 
 # Demo scenarios are documentation, not runtime logs
 !casewright/demo/*.log

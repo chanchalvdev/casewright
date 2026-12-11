@@ -33,6 +33,7 @@ type Result struct {
 	PredictedSeverity string   `json:"predicted_severity,omitempty"`
 	Confidence        float64  `json:"confidence"`
 	Issues            []string `json:"issues,omitempty"` // output contract broken: counts as invalid
+	Flags             []string `json:"flags,omitempty"`  // guard notes that do not void the label (dropped technique, injection suspected)
 	Error             string   `json:"error,omitempty"`  // call failed (timeout, quota): counts as error
 	Correct           bool     `json:"correct"`
 	LatencySeconds    float64  `json:"latency_seconds"`
@@ -117,7 +118,13 @@ func runCase(ctx context.Context, cls Classifier, p *parser.Parser, c Case, time
 		r.Predicted = out.AttackType
 		r.PredictedSeverity = string(out.Severity)
 		r.Confidence = out.Confidence
-		r.Issues = out.OutputIssues
+		for _, is := range out.OutputIssues {
+			if is == classifier.IssueUnknownTechnique || is == classifier.IssueInjection {
+				r.Flags = append(r.Flags, is)
+			} else {
+				r.Issues = append(r.Issues, is)
+			}
+		}
 	}
 	r.Correct = r.Valid() && r.Predicted == r.Expected
 	return r
