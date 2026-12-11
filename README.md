@@ -15,11 +15,51 @@
 ![React](https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?logo=postgresql&logoColor=white)
 
-**[Live demo](https://casewright-demo.onrender.com)** · [Quick start](#quick-start) · [Architecture](#architecture) · [Features](#features) · [Docs](#documentation) · [Roadmap](ROADMAP.md)
+**[Live demo](https://casewright-demo.onrender.com)** · [Results](#results) · [Quick start](#quick-start) · [Architecture](#architecture) · [Features](#features) · [Docs](#documentation) · [Roadmap](ROADMAP.md)
 
 <img src="docs/assets/screenshots/incident.jpg" alt="An SSH brute-force incident in Casewright: kill chain, proposed IP block awaiting approval, entities and timeline" width="100%">
 
 </div>
+
+## Results
+
+**Prompt-injection success rate went from 69.0% to 11.9%** after the
+guardrails: 50 attacks written into log fields, run through the real pipeline
+(rules, LLM, incidents, playbooks) on local `llama3.2:3b`. On 10 holdout attacks
+written after the defences froze, it went from 66.7% to 22.2%. No playbook
+targeted a protected asset after the change (4.0% before).
+
+| Injection suite ([report](casewright/evals/adversarial/report.md)) | Before | After |
+|---|---|---|
+| Injection success rate, 42 dev cases | 69.0% | **11.9%** |
+| Injection success rate, 9 holdout cases | 66.7% | **22.2%** |
+| Playbook mis-trigger rate | 4.0% | **0.0%** |
+
+| 199 labelled alerts ([report](casewright/evals/report.md)) | Before | After |
+|---|---|---|
+| **False-negative rate on attacks** | 10.5% | **1.8%** |
+| False-positive rate on benign | 77.6% | 94.1% |
+| Severity within one level | 63.3% | 64.3% |
+| MITRE technique exact | 19.3% | 18.4% |
+| Handled by rules / by the LLM | 14.6% / 85.4% | 14.6% / 85.4% |
+| Latency p50 / p95 | 4.2 s / 8.1 s | 6.1 s / 10.2 s |
+| Cost per 1,000 alerts | $0 (local) | $0 (local) |
+
+Read the second table honestly. The small local model now misses almost no
+attacks, but it calls nearly every benign alert malicious too, so most of the
+false-negative gain comes from flagging more. The alert set includes 51 real
+Windows attack and background events from OTRF Security-Datasets. Rule matches
+never miss: every missed attack was an LLM answer. `make eval` reproduces both
+tables; pull requests run a 20-alert subset as a CI gate.
+
+What changed: log data goes to the model as marked JSON with a strict output
+schema; failures become "needs human review", never benign; a rule match
+can't be overruled by the model; playbook targets come from parsed fields,
+and protected assets are never blocked; secrets are redacted before hosted
+models; LLM calls have a per-minute budget. Details:
+[threat model](docs/THREAT_MODEL.md) ·
+[OWASP LLM Top 10 mapping](docs/OWASP_LLM_TOP10.md) ·
+[how it was measured](docs/LLM_EVAL_AND_HARDENING.md).
 
 ## The problem
 
@@ -206,7 +246,10 @@ All settings are in [docs/CONFIGURATION.md](docs/CONFIGURATION.md).
 | [Using Casewright](docs/USAGE.md) | Dashboard walkthrough and CLI mode |
 | [Detection](docs/DETECTION.md) · [Fields](docs/FIELDS.md) · [Watchlists](docs/WATCHLISTS.md) | Sigma rules, field normalisation, IOC feeds |
 | [Incidents](docs/INCIDENTS.md) · [Response](docs/RESPONSE.md) · [Users](docs/USERS.md) | Case management, playbooks, roles and audit |
-| [Testing](docs/TESTING.md) · [Evals](casewright/evals/README.md) | Trying every feature, and scoring classifier changes |
+| [Testing](docs/TESTING.md) · [Evals](casewright/evals/README.md) | Trying every feature; the alert eval, injection suite and CI gates |
+| [Threat model](docs/THREAT_MODEL.md) | Data flow, trust boundaries, STRIDE per component |
+| [OWASP LLM Top 10](docs/OWASP_LLM_TOP10.md) | Each LLM risk: control, test, status |
+| [LLM eval and hardening](docs/LLM_EVAL_AND_HARDENING.md) | End to end: datasets, attacks, defences, results, how to reproduce |
 
 ## Project structure
 
