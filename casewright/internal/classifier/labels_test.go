@@ -117,9 +117,9 @@ func TestClassify_ReportsOutputIssues(t *testing.T) {
 	if want := []string{IssueUnknownLabel, IssueBadSeverity}; !slices.Equal(got.OutputIssues, want) {
 		t.Errorf("OutputIssues = %v, want %v", got.OutputIssues, want)
 	}
-	// Live traffic still gets a usable verdict.
-	if got.Severity != models.SeverityP5 {
-		t.Errorf("Severity = %q, want P5", got.Severity)
+	// Fail closed: an unknown severity is not quietly turned into P5.
+	if !got.NeedsReview || got.Severity != models.SeverityP3 {
+		t.Errorf("want needs-review P3, got %q review=%v", got.Severity, got.NeedsReview)
 	}
 	if got.PromptVersion != DefaultPromptVersion {
 		t.Errorf("PromptVersion = %q, want %q", got.PromptVersion, DefaultPromptVersion)

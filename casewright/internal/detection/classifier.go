@@ -2,6 +2,7 @@ package detection
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -85,20 +86,43 @@ func (c *Classifier) ClassifyStream(ctx context.Context, ev models.LogEvent, onC
 
 	out, err := c.next.ClassifyStream(ctx, ev, onChunk)
 	if err != nil {
-		if len(dets) > 0 {
-			// The rules already know what this is; don't lose the alert
-			// because the LLM is down.
-			slog.Warn("LLM classification failed, using rule verdict",
-				"component", "detection", "rule", dets[0].RuleID, "error", err)
-			out := c.engine.Verdict(ev, dets)
+		if len(dets) == 0 {
+			if ctx.Err() != nil {
+				return out, err // the caller gave up; nothing to store
+			}
+			// Fail closed: an LLM outage, a timeout or a spent budget must not
+			// drop the alert or let it pass as benign. A human looks at it.
+			slog.Warn("LLM classification failed, event sent to review",
+				"component", "detection", "error", err)
+			reason := "the AI classifier was unavailable"
+			if errors.Is(err, classifier.ErrOverBudget) {
+				reason = "the LLM call budget was spent"
+			}
+			out := classifier.NeedsReview(ev, reason)
 			if c.index != nil {
 				c.index(out)
 			}
 			return out, nil
 		}
-		return out, err
+		// The rules already know what this is; don't lose the alert
+		// because the LLM is down.
+		slog.Warn("LLM classification failed, using rule verdict",
+			"component", "detection", "rule", dets[0].RuleID, "error", err)
+		out := c.engine.Verdict(ev, dets)
+		if c.index != nil {
+			c.index(out)
+		}
+		return out, nil
 	}
 	if len(dets) > 0 {
+		// Rules beat the LLM: a matched rule's severity is a floor, and an
+		// event a rule matched is never benign, whatever the model says.
+		if out.AttackType == string(classifier.LabelBenign) || (out.NeedsReview && out.AttackType == classifier.NeedsReviewType) {
+			rv := c.engine.Verdict(ev, dets)
+			rv.NeedsReview, rv.ReviewReason = out.NeedsReview, out.ReviewReason
+			rv.OutputIssues, rv.LLMUsage, rv.PromptVersion = out.OutputIssues, out.LLMUsage, out.PromptVersion
+			out = rv
+		}
 		out.Detections = dets
 		out.ClassifiedBy = models.ClassifiedByBoth
 		if rs := SeverityForLevel(dets[0].Level); severityRank(rs) < severityRank(out.Severity) {

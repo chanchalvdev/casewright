@@ -1,13 +1,31 @@
+# Evals
+
+Three suites:
+
+| Suite | Command | Data | Report |
+|---|---|---|---|
+| Alert eval: verdicts through the whole pipeline, Ollama and Gemini | `make eval` | [`dataset/`](dataset/README.md) | [`report.md`](report.md) |
+| Prompt-injection suite | `make eval-adversarial` | [`adversarial/`](adversarial/README.md) | [`adversarial/report.md`](adversarial/report.md) |
+| Classifier labels only (prompt comparisons, below) | `make eval-classifier` | `dataset.jsonl` | stdout |
+
+Pull requests run the 20-alert smoke subset on Ollama and fail when it breaks
+[`alerts-threshold.json`](alerts-threshold.json): `make eval-smoke` does the
+same locally. Cost comes from [`pricing.json`](pricing.json).
+
+Saved runs live in `results/` (git-ignored; the rendered reports are
+committed). `results/before/` holds the alert runs made with the code before
+the LLM guardrails; when present, `make eval` shows them as "before" columns.
+
 # Classifier evals
 
 A hand-labeled set of log lines that scores the LLM classifier, so every
 prompt or model change produces a number instead of an impression.
 
 ```bash
-make eval                                   # default prompt, smoke subset, provider from .env
-make eval PROMPT=v2 SUBSET=full
-make eval PROMPT=v2 SUBSET=smoke EVAL_FLAGS="-check evals/threshold.json"
-LLM_PROVIDER=gemini make eval EVAL_FLAGS="-rpm 5"   # free tier: throttle
+make eval-classifier                                   # default prompt, smoke subset, provider from .env
+make eval-classifier PROMPT=v2 SUBSET=full
+make eval-classifier PROMPT=v2 SUBSET=smoke EVAL_FLAGS="-check evals/threshold.json"
+LLM_PROVIDER=gemini make eval-classifier EVAL_FLAGS="-rpm 5"   # free tier: throttle
 ```
 
 The run prints accuracy (overall and per kind), per-label precision and
@@ -83,7 +101,7 @@ ones, and 20% of cases with `"split":"holdout"`.
 
 Copy the latest `internal/classifier/prompts/classifier_vN.txt` to the next
 version and change **one** thing, so the score change has one cause. Run
-`make eval PROMPT=vN+1 SUBSET=full` and compare against the previous result.
+`make eval-classifier PROMPT=vN+1 SUBSET=full` and compare against the previous result.
 Production switches only when `PROMPT_VERSION` is changed.
 
 ## Where the current labels came from

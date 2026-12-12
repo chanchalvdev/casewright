@@ -121,10 +121,18 @@ func TestClassify_MalformedJSON(t *testing.T) {
 	srv := makeSSEServer(`{this is not json}`)
 	defer srv.Close()
 
+	// Fail closed: a broken answer is an event for a human, not an error
+	// that drops the alert and never a benign verdict.
 	c := newTestClassifier(srv)
-	_, err := c.Classify(context.Background(), sampleEvent())
-	if err == nil {
-		t.Fatal("expected error for malformed JSON, got nil")
+	ev, err := c.Classify(context.Background(), sampleEvent())
+	if err != nil {
+		t.Fatalf("Classify: %v", err)
+	}
+	if !ev.NeedsReview || ev.AttackType != NeedsReviewType || ev.Severity != models.SeverityP3 {
+		t.Fatalf("want needs-review P3, got %q %s review=%v", ev.AttackType, ev.Severity, ev.NeedsReview)
+	}
+	if len(ev.OutputIssues) != 1 || ev.OutputIssues[0] != IssueParseError {
+		t.Errorf("OutputIssues = %v", ev.OutputIssues)
 	}
 }
 

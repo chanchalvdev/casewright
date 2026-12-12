@@ -1,0 +1,4 @@
+# Fake credentials used as redaction test fixtures (internal/redact/redact_test.go):
+# a dummy Bearer token and the public jwt.io sample JWT. Not real secrets.
+c6ec3ad483a7e1abc4072cec769908ed62b40fa6:casewright/internal/redact/redact_test.go:curl-auth-header:12
+c6ec3ad483a7e1abc4072cec769908ed62b40fa6:casewright/internal/redact/redact_test.go:jwt:18

@@ -75,6 +75,47 @@ type Config struct {
 	// WatchlistDir holds read-only IOC lists (*.txt, *.csv, *.list) loaded
 	// at start; empty disables file watchlists.
 	WatchlistDir string
+
+	// LLM guardrails.
+	// ProtectedAssets are IPs, CIDRs, users and hosts no playbook may
+	// contain (PROTECTED_ASSETS), on top of the public DNS resolvers.
+	ProtectedAssets []string
+	// LLMCallsPerMinuteRaw caps classification calls (LLM_MAX_CALLS_PER_MINUTE);
+	// default 60, 0 = unlimited. Over the cap, events fall back to rules or
+	// review. Use LLMCallsPerMinute for the value.
+	LLMCallsPerMinuteRaw string
+	// RedactRaw is REDACT_PROMPTS: on, off or empty (auto: on for hosted
+	// providers, off for Ollama). Use Redact for the value.
+	RedactRaw string
+}
+
+// DefaultLLMCallsPerMinute is the classification budget when
+// LLM_MAX_CALLS_PER_MINUTE is unset.
+const DefaultLLMCallsPerMinute = 60
+
+// LLMCallsPerMinute returns the classification budget (0 = unlimited).
+func (c Config) LLMCallsPerMinute() (int, error) {
+	if c.LLMCallsPerMinuteRaw == "" {
+		return DefaultLLMCallsPerMinute, nil
+	}
+	n, err := strconv.Atoi(c.LLMCallsPerMinuteRaw)
+	if err != nil || n < 0 || n > 100000 {
+		return 0, fmt.Errorf("LLM_MAX_CALLS_PER_MINUTE %q must be a whole number from 0 (unlimited) to 100000", c.LLMCallsPerMinuteRaw)
+	}
+	return n, nil
+}
+
+// Redact reports whether prompts are redacted before they leave the host.
+// Auto (the default) redacts for hosted providers and not for Ollama, where
+// prompts never leave the machine.
+func (c Config) Redact() bool {
+	switch strings.ToLower(c.RedactRaw) {
+	case "on", "true", "1", "yes":
+		return true
+	case "off", "false", "0", "no":
+		return false
+	}
+	return c.Provider == ProviderGemini || c.Provider == ProviderOpenAI
 }
 
 // Retention is how long each kind of data is kept. Zero keeps it forever.
@@ -115,6 +156,10 @@ func Load() Config {
 		AdminPassword: renamed("CASEWRIGHT_ADMIN_PASSWORD"),
 		SessionTTLRaw: strings.TrimSpace(renamed("CASEWRIGHT_SESSION_TTL")),
 		CookieSecure:  parseBool(renamed("CASEWRIGHT_COOKIE_SECURE")),
+
+		ProtectedAssets:      splitList(os.Getenv("PROTECTED_ASSETS")),
+		LLMCallsPerMinuteRaw: strings.TrimSpace(os.Getenv("LLM_MAX_CALLS_PER_MINUTE")),
+		RedactRaw:            strings.TrimSpace(os.Getenv("REDACT_PROMPTS")),
 
 		RetentionEventsRaw:    strings.TrimSpace(os.Getenv("RETENTION_EVENTS_DAYS")),
 		RetentionIncidentsRaw: strings.TrimSpace(os.Getenv("RETENTION_INCIDENTS_DAYS")),
@@ -243,6 +288,14 @@ func (c Config) Validate() error {
 			// Never echo the value: webhook URLs often embed a secret token.
 			return fmt.Errorf("%s must be an http(s) URL", name)
 		}
+	}
+	if _, err := c.LLMCallsPerMinute(); err != nil {
+		return err
+	}
+	switch strings.ToLower(c.RedactRaw) {
+	case "", "on", "off", "true", "false", "1", "0", "yes", "no":
+	default:
+		return fmt.Errorf("REDACT_PROMPTS %q must be on or off (empty: on for hosted providers)", c.RedactRaw)
 	}
 	switch c.Provider {
 	case ProviderGemini:

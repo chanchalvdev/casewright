@@ -35,14 +35,22 @@ type Engine struct {
 	// decide serialises approve/reject so two analysts clicking at once
 	// cannot both run the same action (single process).
 	decide sync.Mutex
+	// protected (DefaultProtected) and extra (PROTECTED_ASSETS) are never
+	// targeted by containment actions.
+	protected, extra *Protected
 }
+
+// SetProtected sets the assets containment actions must never target, on
+// top of DefaultProtected.
+func (e *Engine) SetProtected(p *Protected) { e.extra = p }
 
 // NewEngine builds an engine. Duplicate playbook IDs are reported (first wins).
 func NewEngine(playbooks []*Playbook, store Store, exec Executor, incidents Incidents) (*Engine, []error) {
 	pbs, errs := dedupe(playbooks)
+	defaults, _ := ParseProtected(DefaultProtected)
 	e := &Engine{
 		playbooks: pbs, byID: map[string]*Playbook{}, store: store, exec: exec, incidents: incidents,
-		now: time.Now, async: func(f func()) { go f() },
+		now: time.Now, async: func(f func()) { go f() }, protected: defaults,
 	}
 	for _, p := range pbs {
 		e.byID[p.ID] = p
@@ -93,14 +101,16 @@ func anyFold(wants, haves []string, eq func(want, have string) bool) bool {
 }
 
 // OnAlert runs every enabled playbook whose trigger matches the incident the
-// alert just joined or opened, and returns the actions it proposed.
+// alert just joined or opened, and returns the actions it proposed. An
+// alert sent to review (an unverified or possibly manipulated verdict) can
+// notify but never proposes containment.
 func (e *Engine) OnAlert(ctx context.Context, inc incident.Incident, ev models.ClassifiedEvent) []Action {
 	var out []Action
 	for _, p := range e.playbooks {
 		if !p.IsEnabled() || !p.Trigger.Matches(inc, ev) {
 			continue
 		}
-		out = append(out, e.propose(ctx, p, inc, "matched trigger on "+ev.AttackType)...)
+		out = append(out, e.propose(ctx, p, inc, "matched trigger on "+ev.AttackType, ev.NeedsReview)...)
 	}
 	return out
 }
@@ -116,13 +126,17 @@ func (e *Engine) RunPlaybook(ctx context.Context, playbookID, incidentID, actor 
 	if err != nil {
 		return nil, err
 	}
-	return e.propose(ctx, p, d.Incident, "run manually by "+actor), nil
+	return e.propose(ctx, p, d.Incident, "run manually by "+actor, false), nil
 }
 
 // propose creates the playbook's actions for every matching target.
-func (e *Engine) propose(ctx context.Context, p *Playbook, inc incident.Incident, reason string) []Action {
+func (e *Engine) propose(ctx context.Context, p *Playbook, inc incident.Incident, reason string, unverified bool) []Action {
 	var out []Action
 	for step, spec := range p.Actions {
+		if unverified && containment(spec.Type) {
+			slog.Info("not proposing containment for an alert under review", "component", "response", "playbook", p.ID, "action", spec.Type)
+			continue
+		}
 		for _, target := range e.targets(p, spec, inc) {
 			a := Action{
 				ID: newActionID(), IncidentID: inc.ID, PlaybookID: p.ID, PlaybookName: p.Name,
@@ -184,6 +198,12 @@ func (e *Engine) targets(p *Playbook, spec ActionSpec, inc incident.Incident) []
 	var out []string
 	for _, ent := range inc.Entities {
 		if ent.Kind != kind {
+			continue
+		}
+		if e.protected.Contains(ent.Value) || (e.extra != nil && e.extra.Contains(ent.Value)) {
+			slog.Warn("not proposing containment of a protected asset", "component", "response",
+				"action", spec.Type, "target", logsafe.String(ent.Value), "playbook", p.ID)
+			metrics.ResponseProtectedSkippedTotal.WithLabelValues(spec.Type).Inc()
 			continue
 		}
 		if spec.Type == ActionBlockIP && !p.AllowPrivateIPs && !blockable(ent.Value) {

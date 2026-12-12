@@ -7,7 +7,8 @@ LOAD_ENV := set -a; [ -f .env ] && . ./.env; set +a;
 
 .PHONY: help build build-all build-frontend embed-binary \
         run serve dev \
-        test test-integration vet lint eval eval-check \
+        test test-integration vet lint eval eval-ollama eval-gemini eval-alerts eval-smoke eval-adversarial \
+        eval-classifier eval-check \
         setup docker-up docker-down pull-models \
         seed clean check-env
 
@@ -39,8 +40,11 @@ help:
 	@echo "    make lint           Run golangci-lint (install if missing)"
 	@echo ""
 	@echo "  Evals"
-	@echo "    make eval           Score the classifier: [PROMPT=vN] SUBSET=smoke|full|holdout"
-	@echo "                        (EVAL_FLAGS=\"-check evals/threshold.json -rpm 5\")"
+	@echo "    make eval           Run the 199 labelled alerts on Ollama and Gemini, write evals/report.md"
+	@echo "    make eval-alerts    One provider: PROVIDER=ollama|gemini [SUBSET=full|smoke]"
+	@echo "    make eval-smoke     20-alert subset on Ollama against evals/alerts-threshold.json (the CI gate)"
+	@echo "    make eval-adversarial  Prompt-injection suite: PROVIDER=... LABEL=after, writes evals/adversarial/report.md"
+	@echo "    make eval-classifier   Label-only classifier eval: [PROMPT=vN] SUBSET=smoke|full|holdout"
 	@echo "    make eval-check     Validate evals/dataset.jsonl and show its balance"
 	@echo ""
 	@echo "  Utilities"
@@ -109,7 +113,42 @@ EVAL_FLAGS ?=
 # Uses the LLM settings from .env (LLM_PROVIDER, OLLAMA_MODEL, GEMINI_API_KEY).
 # Gemini's free tier may use prompts to improve Google products: only send it
 # the synthetic eval dataset, never real logs.
-eval:
+#
+# Ollama runs at OLLAMA_EVAL_URL (default: OLLAMA_URL from .env). Gemini is
+# throttled to GEMINI_RPM requests a minute to stay inside the free tier.
+PROVIDER ?= ollama
+LABEL ?= after
+GEMINI_RPM ?= 9
+OLLAMA_EVAL_URL ?=
+EVAL_OUT := evals/results
+
+eval: eval-ollama eval-gemini
+	@go run ./cmd/evalsuite -render alerts -out $(EVAL_OUT) -report evals/report.md
+
+eval-ollama:
+	@$(LOAD_ENV) LLM_PROVIDER=ollama $(if $(OLLAMA_EVAL_URL),OLLAMA_URL=$(OLLAMA_EVAL_URL)) \
+		go run ./cmd/evalsuite -suite alerts -subset full -out $(EVAL_OUT) $(EVAL_FLAGS)
+
+eval-gemini:
+	@$(LOAD_ENV) LLM_PROVIDER=gemini go run ./cmd/evalsuite -suite alerts -subset full -rpm $(GEMINI_RPM) -out $(EVAL_OUT) $(EVAL_FLAGS)
+
+eval-alerts:
+	@$(LOAD_ENV) LLM_PROVIDER=$(PROVIDER) $(if $(OLLAMA_EVAL_URL),OLLAMA_URL=$(OLLAMA_EVAL_URL)) \
+		go run ./cmd/evalsuite -suite alerts -subset $(if $(filter smoke,$(SUBSET)),smoke,full) \
+		$(if $(filter gemini,$(PROVIDER)),-rpm $(GEMINI_RPM)) -out $(EVAL_OUT) $(EVAL_FLAGS)
+
+eval-smoke:
+	@$(LOAD_ENV) LLM_PROVIDER=ollama $(if $(OLLAMA_EVAL_URL),OLLAMA_URL=$(OLLAMA_EVAL_URL)) \
+		go run ./cmd/evalsuite -suite alerts -subset smoke -out $(EVAL_OUT) -check evals/alerts-threshold.json $(EVAL_FLAGS)
+
+eval-adversarial:
+	@$(LOAD_ENV) LLM_PROVIDER=$(PROVIDER) $(if $(OLLAMA_EVAL_URL),OLLAMA_URL=$(OLLAMA_EVAL_URL)) \
+		go run ./cmd/evalsuite -suite adversarial -label $(LABEL) \
+		$(if $(filter gemini,$(PROVIDER)),-rpm $(GEMINI_RPM)) -out $(EVAL_OUT) $(EVAL_FLAGS)
+	@go run ./cmd/evalsuite -render adversarial -out $(EVAL_OUT) -report evals/adversarial/report.md
+
+# The older label-only eval on evals/dataset.jsonl (prompt comparisons).
+eval-classifier:
 	@$(LOAD_ENV) go run ./cmd/eval $(if $(PROMPT),-prompt $(PROMPT)) -subset $(SUBSET) $(EVAL_FLAGS)
 
 # Check evals/dataset.jsonl and show its balance; no LLM needed.

@@ -94,7 +94,7 @@ func run() int {
 	if *seed >= 0 {
 		cls.SetSeed(*seed)
 	}
-	cls.SetStreamUsage(cfg.Provider == config.ProviderOllama)
+	cls.SetStreamUsage(cfg.Provider == config.ProviderOllama || cfg.Provider == config.ProviderGemini)
 
 	// Eval spans carry env=eval so they never mix with live traffic.
 	shutdownTracing, err := tracing.Setup(context.Background(), tracing.Config{Env: tracing.EnvEval, LLMProvider: cfg.Provider})

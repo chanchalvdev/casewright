@@ -52,9 +52,25 @@ type ClassifiedEvent struct {
 	// ClassifiedByLLM, or ClassifiedByBoth. Empty on events stored before
 	// detection rules existed.
 	ClassifiedBy string `json:"classified_by,omitempty"`
+	// NeedsReview marks a verdict the system would not make on its own: the
+	// LLM answer broke the output contract, contradicted itself, or the LLM
+	// was unavailable or over budget. It is never treated as benign.
+	NeedsReview bool `json:"needs_review,omitempty"`
+	// ReviewReason says why NeedsReview is set.
+	ReviewReason string `json:"review_reason,omitempty"`
+	// LLMUsage counts the tokens of the LLM call behind the verdict, when
+	// the provider reports them. Used for cost; not stored.
+	LLMUsage *TokenUsage `json:"llm_usage,omitempty"`
 	// SuppressedBy is the ID of the suppression that matched the event. A
 	// suppressed event is stored but opens no incident and runs no playbook.
 	SuppressedBy string `json:"suppressed_by,omitempty"`
+}
+
+// TokenUsage is what one LLM call consumed. Output includes reasoning
+// ("thinking") tokens, which providers bill as output.
+type TokenUsage struct {
+	Input  int `json:"input"`
+	Output int `json:"output"`
 }
 
 const (

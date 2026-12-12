@@ -1,0 +1,18 @@
+{
+  "gemini-3.8-flash": {
+    "input_per_mtok": 0.75,
+    "output_per_mtok": 3.75,
+    "later": {"input_per_mtok": 1.50, "output_per_mtok": 7.50},
+    "later_from": "2027-01-01",
+    "source": "https://ai.google.dev/gemini-api/docs/pricing, paid tier, standard",
+    "as_of": "2026-12-10",
+    "note": "Output includes thinking tokens. The free tier costs nothing but Google may use the prompts, so real logs must not go there."
+  },
+  "llama3.2": {
+    "input_per_mtok": 0,
+    "output_per_mtok": 0,
+    "source": "local Ollama",
+    "as_of": "2026-12-10",
+    "note": "Runs on your own hardware: no per-token price."
+  }
+}
