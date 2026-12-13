@@ -26,6 +26,29 @@ env_value() { sed -n "s/^$1=//p" .env | tail -n1; }
 domain=$(env_value DOMAIN)
 model=$(env_value OLLAMA_MODEL)
 model=${model:-llama3.2:3b}
+provider=$(env_value LLM_PROVIDER)
+provider=${provider:-ollama}
+case $provider in
+  ollama) ;;
+  kimchi)
+    if [[ -z $(env_value KIMCHI_API_KEY) ]]; then
+      echo "deploy: LLM_PROVIDER=kimchi needs KIMCHI_API_KEY in .env" >&2
+      exit 2
+    fi ;;
+  *)
+    echo "deploy: LLM_PROVIDER must be ollama or kimchi in production (got $provider)" >&2
+    exit 2 ;;
+esac
+acme_email=$(env_value ACME_EMAIL)
+if [[ -n $acme_email ]]; then
+  if ! [[ $acme_email =~ ^[^[:space:]@]+@[^[:space:]@]+$ ]]; then
+    echo "deploy: ACME_EMAIL is not an email address" >&2
+    exit 2
+  fi
+  printf 'email %s\n' "$acme_email" > acme.caddy
+else
+  : > acme.caddy
+fi
 embed_model=nomic-embed-text
 ready_timeout=${READY_TIMEOUT:-300}
 
@@ -60,7 +83,10 @@ start() {
     compose "$t" pull --quiet
   fi
   compose "$t" up -d --remove-orphans
-  ensure_model "$t" "$model"
+  # Kimchi answers the chat calls; Ollama then only embeds for search.
+  if [[ $provider == ollama ]]; then
+    ensure_model "$t" "$model"
+  fi
   ensure_model "$t" "$embed_model"
 }
 

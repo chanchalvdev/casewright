@@ -46,6 +46,13 @@ var (
 		},
 	)
 
+	LLMCacheHitsTotal = promauto.NewCounter(
+		prometheus.CounterOpts{
+			Name: "llm_cache_hits_total",
+			Help: "Classifications answered from the verdict cache (LLM_CACHE_SIZE) without an LLM call; each one is a call's tokens saved.",
+		},
+	)
+
 	LLMNeedsReviewTotal = promauto.NewCounter(
 		prometheus.CounterOpts{
 			Name: "llm_needs_review_total",

@@ -57,7 +57,27 @@ type Classifier struct {
 	redact func(string) string
 	// budget caps LLM calls per minute; nil = unlimited.
 	budget *rate.Limiter
+	// cache reuses answers for repeated events; nil = every event is sent.
+	cache *verdictCache
+	// maxOutputTokens caps each answer; 0 = provider default.
+	maxOutputTokens int
 }
+
+// SetCache reuses the model's answer for an event seen in the last ttl,
+// keeping at most size answers. Cache hits cost no tokens and do not count
+// against the call budget. size 0 turns the cache off.
+func (c *Classifier) SetCache(size int, ttl time.Duration) {
+	if size <= 0 || ttl <= 0 {
+		c.cache = nil
+		return
+	}
+	c.cache = newVerdictCache(size, ttl)
+}
+
+// SetMaxOutputTokens caps the length of each answer (0 = no cap). The JSON
+// verdict needs a few hundred tokens; a cap stops a rambling model from
+// billing thousands. An answer cut short fails closed to "needs review".
+func (c *Classifier) SetMaxOutputTokens(n int) { c.maxOutputTokens = max(n, 0) }
 
 // SetRedactor removes secrets and personal data from prompts before they
 // leave the host. Set it for hosted providers.
@@ -170,6 +190,15 @@ type llmCall struct {
 }
 
 func (c *Classifier) classify(ctx context.Context, ev models.LogEvent, call *llmCall, onChunk func(string)) (models.ClassifiedEvent, error) {
+	var key string
+	if c.cache != nil {
+		key = cacheKey(c.model, c.PromptVersion(), ev)
+		if analysis, issues, ok := c.cache.get(key); ok {
+			metrics.LLMCacheHitsTotal.Inc()
+			call.output = "(cached answer)"
+			return c.finish(guardVerdict(ev, analysis, issues), nil), nil
+		}
+	}
 	if c.budget != nil && !c.budget.Allow() {
 		metrics.LLMBudgetExceededTotal.Inc()
 		return models.ClassifiedEvent{}, ErrOverBudget
@@ -183,6 +212,9 @@ func (c *Classifier) classify(ctx context.Context, ev models.LogEvent, call *llm
 		},
 		Temperature: 0.1,
 		Seed:        c.seed,
+		// max_tokens, not max_completion_tokens: every OpenAI-compatible
+		// provider used here accepts it.
+		MaxTokens: c.maxOutputTokens, //nolint:staticcheck // deprecated in go-openai for o1 models only
 	}
 	if c.streamUsage {
 		req.StreamOptions = &openai.StreamOptions{IncludeUsage: true}
@@ -249,20 +281,28 @@ func (c *Classifier) classify(ctx context.Context, ev models.LogEvent, call *llm
 			metrics.LLMInvalidOutputTotal.WithLabelValues(issue).Inc()
 		}
 		result = guardVerdict(ev, analysis, issues)
+		if c.cache != nil {
+			c.cache.put(key, analysis, issues)
+		}
 	}
+	return c.finish(result, call.usage), nil
+}
+
+// finish records the outcome of a classification, fresh or cached, and
+// queues it for semantic search.
+func (c *Classifier) finish(result models.ClassifiedEvent, usage *openai.Usage) models.ClassifiedEvent {
 	if result.NeedsReview {
 		metrics.LLMNeedsReviewTotal.Inc()
 	}
 	result.PromptVersion = c.PromptVersion()
-	result.LLMUsage = tokenUsage(call.usage)
+	result.LLMUsage = tokenUsage(usage)
 	metrics.EventsClassifiedTotal.WithLabelValues(string(result.Severity), metricLabel(result.AttackType)).Inc()
 
 	// Asynchronously embed and index into Qdrant — does not block the response.
 	if c.embedder != nil && c.indexer != nil {
 		go c.indexEvent(result)
 	}
-
-	return result, nil
+	return result
 }
 
 // Index stores an event produced elsewhere (e.g. by detection rules) for

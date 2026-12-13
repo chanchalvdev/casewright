@@ -93,7 +93,7 @@ func setup(o options) (*classifier.Classifier, config.Config, error) {
 	if o.seed >= 0 && cfg.Provider != config.ProviderGemini {
 		cls.SetSeed(o.seed)
 	}
-	cls.SetStreamUsage(cfg.Provider == config.ProviderOllama || cfg.Provider == config.ProviderGemini)
+	cls.SetStreamUsage(cfg.StreamUsage())
 	configure(cls, cfg)
 	return cls, cfg, nil
 }

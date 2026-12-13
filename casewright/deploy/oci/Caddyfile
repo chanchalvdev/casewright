@@ -3,7 +3,9 @@
 # the VM. The web container serves the dashboard and proxies /api, /ws,
 # /health and /docs to the API.
 {
-	email {$ACME_EMAIL}
+	# deploy.sh writes "email <ACME_EMAIL>" here, or nothing: certificates
+	# are issued either way, the email only gets expiry warnings.
+	import /etc/caddy/acme.caddy
 }
 
 {$DOMAIN} {

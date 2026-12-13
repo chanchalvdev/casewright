@@ -9,8 +9,10 @@ internet ──► :443 Caddy (Let's Encrypt) ──► web ──► api
 
 - **Only Caddy is public.** Postgres, Qdrant, Ollama and the API have no host
   ports. Phoenix (live traces) listens on the VM's loopback only.
-- **Production classifies with Ollama** (`llama3.2:3b`), so real logs never
-  reach a cloud LLM. `docker-compose.yml` forces `LLM_PROVIDER=ollama`.
+- **Production classifies with Ollama** (`llama3.2:3b`) by default, so real
+  logs never reach a cloud LLM. `LLM_PROVIDER=kimchi` in `.env` uses Kimchi's
+  API instead (about 1–3 s per event, prompts redacted before they leave);
+  `deploy.sh` refuses any other provider. Ollama still runs for embeddings.
 - **Releases deploy themselves** after you approve them: pushing a tag
   `vX.Y.Z` builds the images, then the `deploy` job in `release.yml` waits for
   approval, copies these files to the VM and runs `deploy.sh`.
