@@ -11,7 +11,8 @@ func clearLLMEnv(t *testing.T) {
 	t.Helper()
 	for _, k := range []string{
 		"LLM_PROVIDER", "GEMINI_API_KEY", "GEMINI_BASE_URL", "GEMINI_MODEL",
-		"KIMCHI_API_KEY", "KIMCHI_BASE_URL", "OPENAI_API_KEY", "CASEWRIGHT_MODEL",
+		"KIMCHI_API_KEY", "KIMCHI_BASE_URL", "KIMCHI_MODEL", "OPENAI_API_KEY", "CASEWRIGHT_MODEL",
+		"LLM_CACHE_SIZE", "LLM_CACHE_TTL", "LLM_MAX_OUTPUT_TOKENS",
 		"OLLAMA_URL", "OLLAMA_MODEL", "CASEWRIGHT_API_KEYS", "POSTGRES_DSN",
 		"SYSLOG_UDP_ADDR", "SYSLOG_TCP_ADDR", "DETECTION_MODE", "SIGMA_RULES_DIR",
 		"INCIDENT_WINDOW", "INCIDENT_MIN_SEVERITY", "PLAYBOOKS_DIR", "RESPONSE_WEBHOOK_URL", "SLACK_WEBHOOK_URL",
@@ -284,6 +285,87 @@ func TestRulesOnlyProvider(t *testing.T) {
 		t.Setenv("DETECTION_MODE", mode)
 		if err := Load().Validate(); err == nil || !strings.Contains(err.Error(), "rules-first") {
 			t.Fatalf("DETECTION_MODE=%s without an LLM: %v", mode, err)
+		}
+	}
+}
+
+func TestLoadKimchiDefaults(t *testing.T) {
+	clearLLMEnv(t)
+	t.Setenv("LLM_PROVIDER", "kimchi")
+	t.Setenv("KIMCHI_API_KEY", "k-key")
+
+	cfg := Load()
+	if cfg.BaseURL != "https://llm.kimchi.dev/openai/v1" || cfg.ModelName != "gemma-4-31b" {
+		t.Fatalf("kimchi defaults = %s %s", cfg.BaseURL, cfg.ModelName)
+	}
+	if !cfg.StreamUsage() {
+		t.Error("Kimchi reports usage in the stream; StreamUsage should be on")
+	}
+	if n, err := cfg.LLMMaxOutputTokens(); err != nil || n != DefaultHostedMaxOutputTokens {
+		t.Errorf("LLMMaxOutputTokens = %d, %v; want the hosted default", n, err)
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("valid kimchi config rejected: %v", err)
+	}
+}
+
+func TestLoadKimchiModelWinsOverCasewrightModel(t *testing.T) {
+	clearLLMEnv(t)
+	t.Setenv("KIMCHI_API_KEY", "k-key")
+	t.Setenv("KIMCHI_MODEL", "deepseek-v4-flash-0731")
+	t.Setenv("CASEWRIGHT_MODEL", "kimi-k3.1-pro")
+
+	if got := Load().ModelName; got != "deepseek-v4-flash-0731" {
+		t.Fatalf("ModelName = %s, want KIMCHI_MODEL", got)
+	}
+}
+
+func TestStreamUsageOnlyForKnownProviders(t *testing.T) {
+	clearLLMEnv(t)
+	t.Setenv("OPENAI_API_KEY", "o-key")
+	t.Setenv("KIMCHI_BASE_URL", "https://api.example.com/v1")
+	if Load().StreamUsage() {
+		t.Error("unknown OpenAI-compatible endpoint should not get stream_options")
+	}
+}
+
+func TestLLMMaxOutputTokens(t *testing.T) {
+	for _, tc := range []struct {
+		provider, raw string
+		want          int
+		wantErr       bool
+	}{
+		{ProviderGemini, "", 0, false}, // thinking tokens count against the cap
+		{ProviderOllama, "", 0, false},
+		{ProviderOpenAI, "", DefaultHostedMaxOutputTokens, false},
+		{ProviderOpenAI, "0", 0, false},
+		{ProviderGemini, "2048", 2048, false},
+		{ProviderOpenAI, "64", 0, true},
+		{ProviderOpenAI, "lots", 0, true},
+	} {
+		got, err := Config{Provider: tc.provider, LLMMaxOutputTokensRaw: tc.raw}.LLMMaxOutputTokens()
+		if (err != nil) != tc.wantErr || got != tc.want {
+			t.Errorf("%s %q: got %d, %v; want %d, err=%v", tc.provider, tc.raw, got, err, tc.want, tc.wantErr)
+		}
+	}
+}
+
+func TestLLMCache(t *testing.T) {
+	size, ttl, err := Config{}.LLMCache()
+	if err != nil || size != DefaultLLMCacheSize || ttl != DefaultLLMCacheTTL {
+		t.Fatalf("defaults = %d %s %v", size, ttl, err)
+	}
+	size, ttl, err = Config{LLMCacheSizeRaw: "0", LLMCacheTTLRaw: "10m"}.LLMCache()
+	if err != nil || size != 0 || ttl != 10*time.Minute {
+		t.Fatalf("explicit = %d %s %v", size, ttl, err)
+	}
+	for _, c := range []Config{{LLMCacheSizeRaw: "-1"}, {LLMCacheSizeRaw: "many"}, {LLMCacheTTLRaw: "1ms"}, {LLMCacheTTLRaw: "forever"}} {
+		if _, _, err := c.LLMCache(); err == nil {
+			t.Errorf("%+v accepted", c)
+		}
+		c.Provider = ProviderOllama // otherwise valid, so only the cache setting can fail
+		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "LLM_CACHE") {
+			t.Errorf("Validate(%+v) = %v, want an LLM_CACHE error", c, err)
 		}
 	}
 }

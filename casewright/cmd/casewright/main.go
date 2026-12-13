@@ -88,16 +88,24 @@ func main() {
 		}
 	}
 	slog.Info("LLM provider configured", "component", "main", "version", version, "provider", cfg.Provider, "model", cfg.ModelName, "prompt_version", cls.PromptVersion())
-	// Ollama and Gemini report token counts in the stream; other
-	// OpenAI-compatible providers are not guaranteed to accept stream_options.
-	cls.SetStreamUsage(cfg.Provider == config.ProviderOllama || cfg.Provider == config.ProviderGemini)
+	// Token counts in the stream only from providers known to accept
+	// stream_options; others may reject the request.
+	cls.SetStreamUsage(cfg.StreamUsage())
+	// The verdict cache is live-only: evals must score every case fresh.
+	cacheSize, cacheTTL, err := cfg.LLMCache()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		os.Exit(1)
+	}
+	cls.SetCache(cacheSize, cacheTTL)
 	guard, err := guardrails.Apply(cls, cfg)
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: %v\n", err)
 		os.Exit(1)
 	}
 	slog.Info("LLM guardrails", "component", "main", "calls_per_minute", guard.CallsPerMinute,
-		"redact_prompts", guard.Redact, "protected_assets", guard.Protected)
+		"redact_prompts", guard.Redact, "protected_assets", guard.Protected,
+		"max_output_tokens", guard.MaxOutput, "cache_size", cacheSize, "cache_ttl", cacheTTL)
 	shutdownTracing, err := tracing.Setup(context.Background(), tracing.Config{Env: tracing.EnvLive, Version: version, LLMProvider: cfg.Provider})
 	if err != nil {
 		fmt.Fprintf(os.Stderr, "error: tracing: %v\n", err)

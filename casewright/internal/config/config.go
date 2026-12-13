@@ -23,8 +23,10 @@ const (
 	geminiBaseURL = "https://generativelanguage.googleapis.com/v1beta/openai/"
 	geminiModel   = "gemini-3.8-flash"
 	ollamaModel   = "llama3.2"
-	openaiBaseURL = "https://api.kimchi.ai/v1"
-	openaiModel   = "kimi-k2-5"
+	openaiBaseURL = "https://llm.kimchi.dev/openai/v1" // Kimchi (Cast AI)
+	// openaiModel is Kimchi's cheapest text model (USD 0.09 in / 0.34 out per
+	// 1M tokens, 2026-12) and does not spend hidden reasoning tokens.
+	openaiModel = "gemma-4-31b"
 )
 
 type Config struct {
@@ -87,6 +89,64 @@ type Config struct {
 	// RedactRaw is REDACT_PROMPTS: on, off or empty (auto: on for hosted
 	// providers, off for Ollama). Use Redact for the value.
 	RedactRaw string
+
+	// Token saving. Use LLMCache and LLMMaxOutputTokens for the values.
+	LLMCacheSizeRaw       string // LLM_CACHE_SIZE: answers kept (default 5000, 0 = off)
+	LLMCacheTTLRaw        string // LLM_CACHE_TTL: how long an answer is reused (default 1h)
+	LLMMaxOutputTokensRaw string // LLM_MAX_OUTPUT_TOKENS: answer cap (0 = none)
+}
+
+// Defaults for the token-saving settings.
+const (
+	DefaultLLMCacheSize = 5000
+	DefaultLLMCacheTTL  = time.Hour
+	// DefaultHostedMaxOutputTokens caps answers from OpenAI-compatible hosted
+	// providers such as Kimchi. The JSON verdict needs about 250 tokens.
+	DefaultHostedMaxOutputTokens = 512
+)
+
+// LLMCache returns how many classification answers to keep and for how long
+// (size 0 = cache off).
+func (c Config) LLMCache() (size int, ttl time.Duration, err error) {
+	size, ttl = DefaultLLMCacheSize, DefaultLLMCacheTTL
+	if c.LLMCacheSizeRaw != "" {
+		size, err = strconv.Atoi(c.LLMCacheSizeRaw)
+		if err != nil || size < 0 || size > 1_000_000 {
+			return 0, 0, fmt.Errorf("LLM_CACHE_SIZE %q must be a whole number from 0 (off) to 1000000", c.LLMCacheSizeRaw)
+		}
+	}
+	if c.LLMCacheTTLRaw != "" {
+		ttl, err = time.ParseDuration(c.LLMCacheTTLRaw)
+		if err != nil || ttl < time.Second || ttl > 7*24*time.Hour {
+			return 0, 0, fmt.Errorf("LLM_CACHE_TTL %q must be a duration between 1s and 168h", c.LLMCacheTTLRaw)
+		}
+	}
+	return size, ttl, nil
+}
+
+// LLMMaxOutputTokens returns the cap on each classification answer (0 = no
+// cap). Unset, hosted OpenAI-compatible providers get
+// DefaultHostedMaxOutputTokens; Gemini and Ollama get no cap, because
+// Gemini counts its thinking tokens against it.
+func (c Config) LLMMaxOutputTokens() (int, error) {
+	if c.LLMMaxOutputTokensRaw == "" {
+		if c.Provider == ProviderOpenAI {
+			return DefaultHostedMaxOutputTokens, nil
+		}
+		return 0, nil
+	}
+	n, err := strconv.Atoi(c.LLMMaxOutputTokensRaw)
+	if err != nil || n < 0 || (n > 0 && n < 128) || n > 32768 {
+		return 0, fmt.Errorf("LLM_MAX_OUTPUT_TOKENS %q must be 0 (no cap) or from 128 to 32768", c.LLMMaxOutputTokensRaw)
+	}
+	return n, nil
+}
+
+// StreamUsage reports whether the provider is known to accept
+// stream_options and report token counts at the end of a stream.
+func (c Config) StreamUsage() bool {
+	return c.Provider == ProviderOllama || c.Provider == ProviderGemini ||
+		(c.Provider == ProviderOpenAI && strings.Contains(c.BaseURL, "llm.kimchi.dev"))
 }
 
 // DefaultLLMCallsPerMinute is the classification budget when
@@ -161,6 +221,10 @@ func Load() Config {
 		LLMCallsPerMinuteRaw: strings.TrimSpace(os.Getenv("LLM_MAX_CALLS_PER_MINUTE")),
 		RedactRaw:            strings.TrimSpace(os.Getenv("REDACT_PROMPTS")),
 
+		LLMCacheSizeRaw:       strings.TrimSpace(os.Getenv("LLM_CACHE_SIZE")),
+		LLMCacheTTLRaw:        strings.TrimSpace(os.Getenv("LLM_CACHE_TTL")),
+		LLMMaxOutputTokensRaw: strings.TrimSpace(os.Getenv("LLM_MAX_OUTPUT_TOKENS")),
+
 		RetentionEventsRaw:    strings.TrimSpace(os.Getenv("RETENTION_EVENTS_DAYS")),
 		RetentionIncidentsRaw: strings.TrimSpace(os.Getenv("RETENTION_INCIDENTS_DAYS")),
 		RetentionAuditRaw:     strings.TrimSpace(os.Getenv("RETENTION_AUDIT_DAYS")),
@@ -199,7 +263,10 @@ func Load() Config {
 			cfg.APIKey = os.Getenv("OPENAI_API_KEY")
 		}
 		cfg.BaseURL = getenv("KIMCHI_BASE_URL", openaiBaseURL)
-		cfg.ModelName = renamed("CASEWRIGHT_MODEL")
+		cfg.ModelName = os.Getenv("KIMCHI_MODEL")
+		if cfg.ModelName == "" {
+			cfg.ModelName = renamed("CASEWRIGHT_MODEL")
+		}
 		if cfg.ModelName == "" {
 			cfg.ModelName = openaiModel
 		}
@@ -290,6 +357,12 @@ func (c Config) Validate() error {
 		}
 	}
 	if _, err := c.LLMCallsPerMinute(); err != nil {
+		return err
+	}
+	if _, _, err := c.LLMCache(); err != nil {
+		return err
+	}
+	if _, err := c.LLMMaxOutputTokens(); err != nil {
 		return err
 	}
 	switch strings.ToLower(c.RedactRaw) {

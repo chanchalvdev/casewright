@@ -6,13 +6,16 @@ All settings are environment variables, read from `casewright/.env` (copy `casew
 
 | Variable | Description | Default |
 |---|---|---|
-| `LLM_PROVIDER` | `gemini`, `ollama`, `openai` (OpenAI-compatible) or `none` (rules only, no AI) | auto: `gemini` if `GEMINI_API_KEY` is set |
+| `LLM_PROVIDER` | `gemini`, `ollama`, `kimchi`, `openai` (OpenAI-compatible) or `none` (rules only, no AI) | auto: `gemini` if `GEMINI_API_KEY` is set |
 | `GEMINI_API_KEY` | Gemini API key | — |
 | `GEMINI_MODEL` | Gemini model | `gemini-3.8-flash` |
 | `OLLAMA_MODEL` | Local chat model when `LLM_PROVIDER=ollama` | `llama3.2` |
 | `KIMCHI_API_KEY` / `OPENAI_API_KEY` | Key for an OpenAI-compatible endpoint | — |
-| `KIMCHI_BASE_URL` | OpenAI-compatible base URL | `https://api.kimchi.ai/v1` |
-| `CASEWRIGHT_MODEL` | Model for the OpenAI-compatible endpoint | `kimi-k2-5` |
+| `KIMCHI_BASE_URL` | OpenAI-compatible base URL | `https://llm.kimchi.dev/openai/v1` |
+| `KIMCHI_MODEL` | Model for Kimchi / the OpenAI-compatible endpoint (falls back to `CASEWRIGHT_MODEL`) | `gemma-4-31b` |
+| `LLM_CACHE_SIZE` | Classification answers kept for repeated events; `0` turns the cache off | `5000` |
+| `LLM_CACHE_TTL` | How long a cached answer is reused (1s–168h) | `1h` |
+| `LLM_MAX_OUTPUT_TOKENS` | Cap on each classification answer; `0` = none | `512` for Kimchi/OpenAI-compatible, none for Gemini and Ollama |
 | `CASEWRIGHT_API_KEYS` | Comma-separated API keys for machine access (admin role) | — |
 | `CASEWRIGHT_ADMIN_USER` / `CASEWRIGHT_ADMIN_PASSWORD` | Creates the first dashboard admin when no user exists ([docs/USERS.md](USERS.md)) | — |
 | `CASEWRIGHT_SESSION_TTL` / `CASEWRIGHT_COOKIE_SECURE` | Login lifetime; Secure cookie behind HTTPS | `12h` / `false` |

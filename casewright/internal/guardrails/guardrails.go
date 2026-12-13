@@ -17,17 +17,23 @@ type Settings struct {
 	CallsPerMinute int  // 0 = unlimited
 	Redact         bool // prompts redacted before they leave the host
 	Protected      int  // configured protected assets (public resolvers come on top)
+	MaxOutput      int  // cap on each classification answer in tokens; 0 = none
 }
 
-// Apply sets the classifier's call budget and prompt redaction, and the
-// investigation agent's redaction.
+// Apply sets the classifier's call budget, answer length cap and prompt
+// redaction, and the investigation agent's redaction.
 func Apply(cls *classifier.Classifier, cfg config.Config) (Settings, error) {
 	perMin, err := cfg.LLMCallsPerMinute()
 	if err != nil {
 		return Settings{}, err
 	}
 	cls.SetBudget(perMin)
-	s := Settings{CallsPerMinute: perMin, Redact: cfg.Redact(), Protected: len(cfg.ProtectedAssets)}
+	maxOut, err := cfg.LLMMaxOutputTokens()
+	if err != nil {
+		return Settings{}, err
+	}
+	cls.SetMaxOutputTokens(maxOut)
+	s := Settings{CallsPerMinute: perMin, Redact: cfg.Redact(), Protected: len(cfg.ProtectedAssets), MaxOutput: maxOut}
 	if s.Redact {
 		cls.SetRedactor(redact.Text)
 		agent.Redact = redact.Text

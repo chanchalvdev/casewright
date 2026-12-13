@@ -94,7 +94,14 @@ func run() int {
 	if *seed >= 0 {
 		cls.SetSeed(*seed)
 	}
-	cls.SetStreamUsage(cfg.Provider == config.ProviderOllama || cfg.Provider == config.ProviderGemini)
+	cls.SetStreamUsage(cfg.StreamUsage())
+	// Same answer cap as production, so the score reflects what ships.
+	maxOut, err := cfg.LLMMaxOutputTokens()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "error: %v\n", err)
+		return 2
+	}
+	cls.SetMaxOutputTokens(maxOut)
 
 	// Eval spans carry env=eval so they never mix with live traffic.
 	shutdownTracing, err := tracing.Setup(context.Background(), tracing.Config{Env: tracing.EnvEval, LLMProvider: cfg.Provider})
